@@ -8,8 +8,8 @@
  * itself needs the signalling server anyway, so offline, the page opens and
  * says it can't reach it.
  *
- * Requests to anything but otr.to itself, the signalling server and the
- * analytics among them, are none of its business.
+ * Requests to anything but otr.to itself, such as the signalling server, are
+ * none of its business.
  */
 const CACHE = 'otr.to-v1';
 

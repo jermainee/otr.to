@@ -87,7 +87,13 @@ The chat itself never touches a server, but a few are needed to set it up:
   otr.to's own relay at `turn.otr.to` ([`turn/`](turn/README.md)). It sees the
   IP addresses and how much is sent, but only ever relays encrypted packets,
   and keeps no log of who used it.
-- **Analytics.** The page loads the apitiny analytics script.
+
+The page itself loads nothing from anyone else: no analytics, no ads, no
+fonts. Any other script on the page could read the key and the messages, so a
+Content Security Policy in `public/index.html` keeps the browser from loading
+one, and from sending requests to anyone but otr.to and the signalling server.
+It is there to keep scripts out and could not contain one that got in: that one
+could still open another page, or a WebRTC connection, and take the key along.
 
 Whoever has the link can join the chat and read it. That includes the service
 it was shared through, such as Telegram, WhatsApp or an email provider, so

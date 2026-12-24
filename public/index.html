@@ -5,6 +5,12 @@
         <meta name="description" content="We believe that everyone has the right to communicate privately. Anonymous, end-to-end encrypted, no logs, no servers"/>
         <meta http-equiv="Content-Language" content="en-us"/>
         <meta charset="utf-8"/>
+        <!--
+            The page holds the chat's key, so it only runs its own files and only sends requests to otr.to and to the
+            server that introduces the peers. This keeps other scripts out; it does not contain one that got in, which
+            could still open another page or a WebRTC connection and take the key along. So never allow one here.
+        -->
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss://0.peerjs.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"/>
         <title>otr.to - p2p chat in your browser</title>
         <link rel="manifest" href="manifest.json"/>
         <meta name="theme-color" content="#00d1b2"/>
@@ -15,7 +21,7 @@
                 max-width: 680px !important;
             }
         </style>
-        <link rel="stylesheet" href="dist/bundle.css?ypxvdk89aewhz0ftvtt6vo"/>
+        <link rel="stylesheet" href="dist/bundle.css?4pq2ixb754glmu86t3u2v6"/>
     </head>
 <body>
     <nav class="navbar is-primary is-fixed-top" role="navigation" aria-label="main navigation">
@@ -33,7 +39,6 @@
     </nav>
 
     <div id="root"></div>
-    <script async src="dist/bundle.js?ypxvdk89aewhz0ftvtt6vo"></script>
-    <script src="https://cdn.apitiny.net/scripts/v2.0/main.js" data-site-id="6aac71b222cdfa67b2e3f2c9" data-test-mode="false" async></script>
+    <script async src="dist/bundle.js?4pq2ixb754glmu86t3u2v6"></script>
 </body>
 </html>

@@ -1,7 +1,10 @@
 const path = require("path");
 const MiniCssExtractPlugin = require("mini-css-extract-plugin");
 
-const config = {
+module.exports = (env, {mode}) => ({
+    // Development mode wraps every module in eval() by default, which the
+    // page's Content Security Policy does not let run.
+    devtool: mode === 'development' ? 'source-map' : false,
     entry: ["./index.tsx"],
     output: {
         path: path.resolve("public", "dist"),
@@ -39,6 +42,4 @@ const config = {
     plugins: [
         new MiniCssExtractPlugin({filename: "bundle.css"}),
     ],
-};
-
-module.exports = config;
+});
