@@ -16,10 +16,11 @@ import {CopyToClipboard} from 'react-copy-to-clipboard';
  * - connected: there is someone to talk to,
  * - ended: everyone else left,
  * - unavailable: nobody answered the link the guest opened,
+ * - outdated: the host's page is from a version this one cannot talk to,
  * - offline: the connection server that introduces the peers is out of reach,
  * - invalid: the guest opened something that is no chat link, or only part of one.
  */
-type Status = 'waiting' | 'connecting' | 'connected' | 'ended' | 'unavailable' | 'offline' | 'invalid';
+type Status = 'waiting' | 'connecting' | 'connected' | 'ended' | 'unavailable' | 'outdated' | 'offline' | 'invalid';
 
 interface IChatState {
     status: Status;
@@ -29,8 +30,13 @@ interface IChatState {
     /** Whether more than two people have been in the chat, from when on messages carry names. */
     isGroup: boolean;
     wasCopied: boolean;
+    /** Whether someone opened the link in a page from a version this one cannot talk to. */
+    metOutdated: boolean;
     fileTransfers: Map<string, FileTransfer>;
 }
+
+/** What to tell the people who shared the link when someone's page is from an older version. */
+const OUTDATED = 'Someone opened the link in an outdated page. Ask them to reload it';
 
 /** How long the copy button confirms the copy. */
 const COPIED_FOR = 2500;
@@ -43,7 +49,7 @@ const FEATURES = [
     },
     {
         title: 'End-to-end encrypted',
-        text: 'The key travels inside the link and never reaches a server. Only people who have the link can read along.',
+        text: 'The key travels inside the link and never reaches a server. Every chat adds fresh post-quantum keys, so a recording stays secret even if the link leaks later.',
     },
     {
         title: 'Group chats',
@@ -110,6 +116,7 @@ export default class Chat extends React.Component<{}, IChatState> {
             people: 1,
             isGroup: false,
             wasCopied: false,
+            metOutdated: false,
             fileTransfers: new Map(),
         };
     }
@@ -121,6 +128,7 @@ export default class Chat extends React.Component<{}, IChatState> {
                 onLeave: this.farewell,
                 onPacket: this.receive,
                 onTurnedAway: this.turnedAway,
+                onOutdated: this.meetOutdated,
                 onError: this.fail,
             }, this.invitation?.peerId ?? null);
         }
@@ -147,6 +155,12 @@ export default class Chat extends React.Component<{}, IChatState> {
                 return this.renderNotice(
                     'This chat is no longer open',
                     'The person who sent you the link may have closed the page. Ask them for a new link, or start a chat of your own.',
+                    <a className="button is-primary" href="/">Start a new chat</a>,
+                );
+            case 'outdated':
+                return this.renderNotice(
+                    'This chat runs on an older version',
+                    'otr.to has been updated since the person who sent you the link opened it. Ask them to reload otr.to and send you a new link, or start a chat of your own.',
                     <a className="button is-primary" href="/">Start a new chat</a>,
                 );
             case 'offline':
@@ -200,7 +214,7 @@ export default class Chat extends React.Component<{}, IChatState> {
                         <span className="status-dot" aria-hidden="true"/>
                         {this.state.wasCopied
                             ? 'Link copied. Waiting for someone to open it'
-                            : 'Waiting for someone to open the link'}
+                            : this.state.metOutdated ? OUTDATED : 'Waiting for someone to open the link'}
                     </p>
 
                     <h2 className="start-share-title">Or share it with</h2>
@@ -409,6 +423,16 @@ export default class Chat extends React.Component<{}, IChatState> {
     private turnedAway = () => {
         if (this.state.status === 'connecting') {
             this.setState({status: 'unavailable'});
+        }
+    }
+
+    private meetOutdated = () => {
+        if (this.others.size > 0) {
+            this.saveMessage(new Message(OUTDATED + '.', true, true));
+        } else if (this.state.status === 'connecting') {
+            this.setState({status: 'outdated'});
+        } else {
+            this.setState({metOutdated: true});
         }
     }
 

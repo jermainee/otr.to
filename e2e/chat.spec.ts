@@ -2,6 +2,7 @@ import {expect, test} from "@playwright/test";
 import {
     messageInput,
     notices,
+    openAsHost,
     openConversation,
     ownMessages,
     peerMessages,
@@ -63,6 +64,31 @@ test('ends the chat on the other side when one side closes the page', async ({co
     await expect(notices(host).last()).toHaveText('The other person left the chat.');
     await expect(messageInput(host)).toHaveCount(0);
     await expect(host.getByRole('link', {name: 'Start a new chat'})).toBeVisible();
+});
+
+test('a browser that has no X25519 of its own can chat with one that has', async ({context}) => {
+    const host = await openAsHost(context);
+    const guest = await context.newPage();
+
+    // Chrome before 133, Firefox before 130 and Safari before 17 refuse it like this.
+    await guest.addInitScript(() => {
+        for (const method of ['generateKey', 'importKey', 'exportKey', 'deriveBits'] as const) {
+            const original = SubtleCrypto.prototype[method] as (...args: any[]) => Promise<any>;
+
+            (SubtleCrypto.prototype as any)[method] = function (...args: any[]) {
+                return args.some(arg => (arg?.algorithm?.name ?? arg?.name ?? arg) === 'X25519')
+                    ? Promise.reject(new DOMException('Unrecognized name.', 'NotSupportedError'))
+                    : original.apply(this, args);
+            };
+        }
+    });
+    await guest.goto('/#' + (await shareLinkInput(host).inputValue()).split('#')[1]);
+
+    await expect(messageInput(guest)).toBeVisible({timeout: 20_000});
+    await send(guest, 'hello from an older browser');
+    await send(host, 'hello from a newer one');
+    await expect(peerMessages(host)).toHaveText(['hello from an older browser']);
+    await expect(peerMessages(guest)).toHaveText(['hello from a newer one']);
 });
 
 test('explains a stale link and offers a fresh start', async ({context}) => {

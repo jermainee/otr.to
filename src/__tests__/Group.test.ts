@@ -3,6 +3,7 @@ import Group, {GroupListener} from "../Service/Group";
 import RoomKey from "../Service/RoomKey";
 import Packet from "../Struct/Packet";
 import FakePeer, {FakeDataConnection} from "../__mocks__/peerjs";
+import {farEnd, openAtFarEnd, sealAtFarEnd} from "../testUtils/farEnd";
 
 const SECRET = 'TestSecretForTheLinks0';
 const key = new RoomKey(SECRET);
@@ -18,6 +19,7 @@ beforeEach(() => {
         onLeave: jest.fn(),
         onPacket: jest.fn(),
         onTurnedAway: jest.fn(),
+        onOutdated: jest.fn(),
         onError: jest.fn(),
     };
 });
@@ -42,16 +44,21 @@ function incoming(peer: FakePeer, peerId: string): FakeDataConnection {
 }
 
 async function deliver(connection: FakeDataConnection, packet: Packet): Promise<void> {
-    await connection.emitAndSettle('data', await key.seal(packet, connection.peer));
+    await connection.emitAndSettle('data', await sealAtFarEnd(connection, key, packet));
 }
 
 const hello = (connection: FakeDataConnection, ids: string[] = []) => deliver(connection, {type: 'members', ids});
 
 /** What the group sent over a connection, once at least `count` packets left. */
-async function sentOver(connection: FakeDataConnection, count: number = 1, from: string = 'm'): Promise<Packet[]> {
-    await waitFor(() => expect(connection.sent.length).toBeGreaterThanOrEqual(count));
+async function sentOver(connection: FakeDataConnection, count: number = 1): Promise<Packet[]> {
+    let packets: Packet[] = [];
 
-    return Promise.all(connection.sent.map(data => key.open(data, from)));
+    await waitFor(async () => {
+        packets = await openAtFarEnd(connection, key);
+        expect(packets.length).toBeGreaterThanOrEqual(count);
+    });
+
+    return packets;
 }
 
 const dialled = (peer: FakePeer) => peer.outgoing.map(connection => connection.peer);
@@ -103,6 +110,19 @@ describe('Joining a chat through a link', () => {
         expect(listener.onJoin).not.toHaveBeenCalled();
     });
 
+    it('tells when the link’s peer cannot let it in because it runs the version before the handshake', async () => {
+        const {peer} = makeGroup('entry');
+        peer.emit('open', 'm');
+        const connection = peer.outgoing[0];
+        connection.emit('open');
+
+        await connection.emitAndSettle('data', await key.seal({type: 'members', ids: []}, 'entry'));
+
+        expect(listener.onOutdated).toHaveBeenCalledTimes(1);
+        expect(listener.onTurnedAway).not.toHaveBeenCalled();
+        expect(connection.closed).toBe(true);
+    });
+
     it('gives up on the link’s peer when it does not say hello in time', () => {
         jest.useFakeTimers();
 
@@ -143,6 +163,25 @@ describe('Letting people in', () => {
         expect(listener.onJoin).toHaveBeenCalledWith('x', false);
     });
 
+    it('closes a connection that skips the handshake, even if it has the link', async () => {
+        const {peer} = makeGroup();
+        const connection = incoming(peer, 'x');
+
+        await connection.emitAndSettle('data', await key.seal({type: 'members', ids: []}, 'x'));
+
+        expect(connection.closed).toBe(true);
+        expect(listener.onJoin).not.toHaveBeenCalled();
+    });
+
+    it('tells when that is because the peer runs the version before the handshake', async () => {
+        const {peer} = makeGroup();
+
+        // Peers used to say hello right away, sealed with the link's key.
+        await incoming(peer, 'x').emitAndSettle('data', await key.seal({type: 'members', ids: []}, 'x'));
+
+        expect(listener.onOutdated).toHaveBeenCalledTimes(1);
+    });
+
     it('closes a connection whose first words do not open with the key, without a word', async () => {
         const {peer} = makeGroup();
         const connection = incoming(peer, 'x');
@@ -152,6 +191,7 @@ describe('Letting people in', () => {
         expect(connection.closed).toBe(true);
         expect(listener.onJoin).not.toHaveBeenCalled();
         expect(listener.onLeave).not.toHaveBeenCalled();
+        expect(listener.onOutdated).not.toHaveBeenCalled();
     });
 
     it('ignores anything a peer says before its hello', async () => {
@@ -262,6 +302,59 @@ describe('Talking', () => {
     });
 });
 
+describe('Keys', () => {
+    /** Two members, and the bytes of the last thing the group sent each. */
+    async function broadcastToTwo(): Promise<{first: FakeDataConnection, toFirst: ArrayBuffer, toSecond: ArrayBuffer}> {
+        const {group, peer} = makeGroup();
+        const first = incoming(peer, 'x');
+        const second = incoming(peer, 'y');
+        await hello(first);
+        await hello(second);
+        await group.broadcast({type: 'text', text: 'the meeting is at noon'});
+
+        return {first, toFirst: first.sent.slice(-1)[0], toSecond: second.sent.slice(-1)[0]};
+    }
+
+    it('keeps what it sends from someone who has the link and recorded the chat', async () => {
+        const {toFirst} = await broadcastToTwo();
+
+        await expect(key.open(toFirst, 'm')).rejects.toThrow();
+    });
+
+    it('seals what it sends for each member with a key of their own', async () => {
+        const {first, toSecond} = await broadcastToTwo();
+        await openAtFarEnd(first, key);
+
+        await expect((await farEnd(first, key)).session.open(toSecond)).rejects.toThrow();
+    });
+
+    it('lets go of a member, as lost, when something they said is played again', async () => {
+        const {peer} = makeGroup();
+        const member = incoming(peer, 'x');
+        await hello(member);
+        const sealed = await sealAtFarEnd(member, key, {type: 'text', text: 'yes'});
+
+        await member.emitAndSettle('data', sealed);
+        await member.emitAndSettle('data', sealed);
+
+        expect(listener.onPacket).toHaveBeenCalledTimes(1);
+        expect(listener.onLeave).toHaveBeenCalledWith('x', true);
+        expect(member.closed).toBe(true);
+    });
+
+    it('lets go of a member, as lost, when something they said was held back', async () => {
+        const {peer} = makeGroup();
+        const member = incoming(peer, 'x');
+        await hello(member);
+        await sealAtFarEnd(member, key, {type: 'text', text: 'do not'});
+
+        await deliver(member, {type: 'text', text: 'go ahead'});
+
+        expect(listener.onPacket).not.toHaveBeenCalled();
+        expect(listener.onLeave).toHaveBeenCalledWith('x', true);
+    });
+});
+
 describe('Telling who is still there', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
@@ -274,7 +367,7 @@ describe('Telling who is still there', () => {
         // Packets leave in order, so once this one left, so did everything before it.
         await group.broadcast({type: 'text', text: 'flush'});
 
-        return Promise.all(connection.sent.map(data => key.open(data, 'm')));
+        return openAtFarEnd(connection, key);
     }
 
     it('tells the members every five seconds that it is still there', async () => {
@@ -294,6 +387,7 @@ describe('Telling who is still there', () => {
     it('does not beat for connections that have not said hello', async () => {
         const {group, peer} = makeGroup();
         const stranger = incoming(peer, 'x');
+        await openAtFarEnd(stranger, key);
 
         wait(5000);
 
@@ -336,7 +430,7 @@ describe('Telling who is still there', () => {
         await hello(member);
 
         wait(25000);
-        member.emit('data', await key.seal({type: 'file-chunk', fileId: 'f', chunkIndex: 0, chunk: new ArrayBuffer(8)}, 'x'));
+        member.emit('data', await sealAtFarEnd(member, key, {type: 'file-chunk', fileId: 'f', chunkIndex: 0, chunk: new ArrayBuffer(8)}));
         wait(25000);
 
         expect(listener.onLeave).not.toHaveBeenCalled();

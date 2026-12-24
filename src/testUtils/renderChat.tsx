@@ -5,6 +5,7 @@ import ChatHelper from "../Service/ChatHelper";
 import RoomKey from "../Service/RoomKey";
 import Packet from "../Struct/Packet";
 import FakePeer, {FakeDataConnection} from "../__mocks__/peerjs";
+import {openAtFarEnd, sealAtFarEnd} from "./farEnd";
 
 interface RenderedChat {
     view: RenderResult;
@@ -47,8 +48,8 @@ export function renderChatDialling(targetPeerId: string = 'invited-peer-id'): {v
 
 /**
  * Brings a peer into the chat over an incoming connection, the way peerjs
- * would once someone opens the link: the connection opens and the peer says
- * hello with the list of those it is connected to.
+ * would once someone opens the link: the connection opens, the peers shake hands
+ * and the new one says hello with the list of those it is connected to.
  */
 export async function joinAs(peer: FakePeer, peerId: string, members: string[] = []): Promise<FakeDataConnection> {
     const connection = new FakeDataConnection(peerId);
@@ -87,7 +88,7 @@ export async function renderChatAsGuest(targetPeerId: string = 'invited-peer-id'
 
 /** Delivers a packet over a connection as the peer at its other end would send it. */
 export async function deliver(connection: FakeDataConnection, packet: Packet): Promise<void> {
-    await deliverRaw(connection, await key.seal(packet, connection.peer));
+    await deliverRaw(connection, await sealAtFarEnd(connection, key, packet));
 }
 
 /** Delivers whatever arrives over a connection, sealed or not, and waits until the chat dealt with it. */
@@ -95,9 +96,15 @@ export async function deliverRaw(connection: FakeDataConnection, data: unknown):
     await act(() => connection.emitAndSettle('data', data));
 }
 
+/** Says hello the way peers did before there was a handshake: right away, sealed with the link's key. */
+export async function helloFromOldVersion(connection: FakeDataConnection): Promise<void> {
+    act(() => connection.emit('open'));
+    await deliverRaw(connection, await key.seal({type: 'members', ids: []}, connection.peer));
+}
+
 /** Everything the chat sent over a connection, opened the way its other end would. */
 export function sentOver(connection: FakeDataConnection): Promise<Packet[]> {
-    return Promise.all(connection.sent.map(data => key.open(data, FakePeer.instances[0].id)));
+    return openAtFarEnd(connection, key);
 }
 
 /** The texts the chat sent over a connection, once as many as expected left. */

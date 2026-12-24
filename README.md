@@ -13,7 +13,10 @@ tab is closed.
 - **Direct connection.** Messages and files travel over WebRTC data channels
   straight from one browser to the other.
 - **End-to-end encrypted.** The key is part of the link and never reaches a
-  server, so only the people who have the link can read along.
+  server, so only the people who have the link can join.
+- **Post-quantum.** Every two people in a chat also agree on fresh keys, with
+  X25519 and ML-KEM-768. Someone who records a chat cannot read it later, not
+  with the link and not with a quantum computer.
 - **Group chats.** Everyone who opens the link joins the same chat. Once there
   are more than two of you, messages show a short generated name, such as
   "Calm Otter", under them. The chat goes on as long as two people are in it,
@@ -44,33 +47,43 @@ tab is closed.
 3. The [PeerJS](https://peerjs.com) signalling server introduces the browsers
    to each other. From then on, everything goes over WebRTC data channels,
    which are encrypted with DTLS.
-4. On top of that, every message, file chunk and member list is encrypted with
-   AES-256-GCM. The key is derived from the secret with HKDF, and the sender's
-   peer ID is authenticated along with each packet. Browsers never send the
-   part of a link after the `#` to a server, so neither the signalling server
-   nor a TURN relay learns the key, and neither could read or forge messages
-   even if it got between two peers. A connection only counts as part of the
-   chat once its first packet decrypts.
-5. Every peer is connected to every other one. When someone joins, the peer
+4. On top of that, otr.to encrypts everything itself. Over every new
+   connection, the two peers first shake hands: the one that dialled offers an
+   X25519 and an ML-KEM-768 public key, the other answers with an X25519 key
+   and an ML-KEM-768 ciphertext. Both messages are sealed with AES-256-GCM and
+   a key derived from the link's secret, along with the sender's peer ID, so
+   only someone who has the link can take part. Browsers never send the part
+   of a link after the `#` to a server, so neither the signalling server nor a
+   TURN relay learns the secret, and neither could join the handshake even if
+   it got between two peers.
+5. HKDF turns both shared secrets and a hash of the whole handshake into two
+   AES-256-GCM keys, one per direction, which exist only in those two tabs and
+   are gone with the connection. They stay safe as long as either X25519 or
+   ML-KEM does. Every message, file chunk and member list is encrypted with
+   them and numbered, so one that was changed, repeated or held back on the
+   way does not decrypt, and the peers let go of each other instead of going
+   on with something missing. A connection only counts as part of the chat
+   once the first packet after the handshake decrypts.
+6. Every peer is connected to every other one. When someone joins, the peer
    they dialled tells them who else is in the chat, and tells the others about
    them; of every two peers, the one with the lower ID dials the other. That is
    why the chat survives anyone leaving, the person who made the link
    included. A link points at the person who shared it, so it works for as
    long as they are in the chat.
-6. A closed tab hangs up on everyone on its way out. A tab that crashes or
+7. A closed tab hangs up on everyone on its way out. A tab that crashes or
    hangs, or loses its network, cannot, so every peer also sends an
    encrypted heartbeat every five seconds, and whoever stays silent for 30
    seconds is let go: the others read "Lost the connection to …".
-7. Files are read in the browser and sent to everyone in 16 KB chunks over the
+8. Files are read in the browser and sent to everyone in 16 KB chunks over the
    same channels. The receiver puts them back together and offers the result
    as a download.
-8. Nicknames come from a hash of the peer ID, so everyone works out the same
+9. Nicknames come from a hash of the peer ID, so everyone works out the same
    name for the same person without asking anyone.
-9. A service worker ([`public/sw.js`](public/sw.js)) keeps a copy of the page,
-   the script and the stylesheet, so the app opens without a connection and
-   browsers offer to install it. It always asks the network first, so an
-   online visit gets the current version, and it files every chat link under
-   the plain address, so the key after the `#` never ends up on disk.
+10. A service worker ([`public/sw.js`](public/sw.js)) keeps a copy of the page,
+    the script and the stylesheet, so the app opens without a connection and
+    browsers offer to install it. It always asks the network first, so an
+    online visit gets the current version, and it files every chat link under
+    the plain address, so the key after the `#` never ends up on disk.
 
 ### What servers are involved
 
@@ -97,10 +110,19 @@ could still open another page, or a WebRTC connection, and take the key along.
 
 Whoever has the link can join the chat and read it. That includes the service
 it was shared through, such as Telegram, WhatsApp or an email provider, so
-share it somewhere you trust.
+share it somewhere you trust. Someone who only gets hold of the link once the
+chat is over cannot read it any more, even with a recording of it.
 
 ### Limits
 
+- Nothing tells apart two people who both have the link. Someone who has it and
+  also controls the signalling server could get between two peers unnoticed.
+- Pages from before the handshake was added cannot talk to newer ones. The newer
+  one says so, and reloading the older one helps.
+- ML-KEM comes from [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum),
+  since not every browser has it built in yet. The library has not been
+  independently audited, which is one reason X25519 stays part of the
+  handshake.
 - The TURN relay only listens on port 3478. A network that lets nothing but
   HTTPS through, as some offices do, still leaves the browsers without a route.
 - Every message and file is sent once to every other person, which suits
@@ -113,6 +135,10 @@ share it somewhere you trust.
 
 - [React](https://react.dev) and [TypeScript](https://www.typescriptlang.org)
 - [PeerJS](https://github.com/peers/peerjs) for WebRTC
+- [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum) for
+  ML-KEM, and the browser's own WebCrypto for everything else. Browsers without
+  X25519 (Chrome and Edge before 133, Firefox before 130, Safari before 17) get
+  it from [noble-curves](https://github.com/paulmillr/noble-curves)
 - [Bulma](https://bulma.io) for styling, only the modules that
   [`src/bulma.scss`](src/bulma.scss) lists
 - [webpack](https://webpack.js.org) for bundling
@@ -203,7 +229,8 @@ src/bulma.scss             The Bulma modules the app uses
 src/theme.css              Colour tokens and Bulma overrides for light and dark mode
 src/chat.css               Layout of the start page and the conversation
 src/Service/Group.ts       The peers of a chat and how they find and greet each other
-src/Service/RoomKey.ts     The chat's key: the link's secret, encryption, decryption
+src/Service/RoomKey.ts     The link's key: its secret, and sealing the handshakes
+src/Service/Session.ts     The handshake between two peers and the encryption that comes out of it
 src/Service/ChatHelper.ts  Peer IDs, chat links, nicknames, file sizes
 src/Struct/                Message, packet and file transfer models
 src/__tests__/             Jest tests

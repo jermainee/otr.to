@@ -1,4 +1,4 @@
-import Packet from "../Struct/Packet";
+import Packet, {decode, encode, Handshake} from "../Struct/Packet";
 
 const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -9,15 +9,16 @@ const SECRET_LENGTH = 22;
 const IV_LENGTH = 12;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 /**
- * The key a chat is encrypted with. Its secret travels in the link, after the
- * #, which browsers never send to a server: neither the signalling server nor
- * a TURN relay learns it, so neither can read or forge what the peers say,
- * even if one of them sat in the middle of the WebRTC connection.
+ * The key that lets someone into a chat. Its secret travels in the link, after
+ * the #, which browsers never send to a server: neither the signalling server
+ * nor a TURN relay learns it, so neither can take part in the handshake, even
+ * if one of them sat in the middle of the WebRTC connection.
  *
  * Everyone in a chat holds the same key, because they all opened a link to it.
+ * It only seals the handshakes; what people say is sealed with the keys that
+ * come out of those (see Session).
  */
 export default class RoomKey {
     /** What goes into the link. */
@@ -39,7 +40,7 @@ export default class RoomKey {
      * authenticated along with it, so it cannot be passed off as someone
      * else's.
      */
-    public async seal(packet: Packet, sender: string): Promise<ArrayBuffer> {
+    public async seal(packet: Packet | Handshake, sender: string): Promise<ArrayBuffer> {
         const iv = window.crypto.getRandomValues(new Uint8Array(IV_LENGTH));
         const sealed = await window.crypto.subtle.encrypt(
             {name: 'AES-GCM', iv, additionalData: encoder.encode(sender)},
@@ -55,7 +56,7 @@ export default class RoomKey {
     }
 
     /** Decrypts what a peer sent, and rejects anything that was not sealed with this key by that peer. */
-    public async open(data: unknown, sender: string): Promise<Packet> {
+    public async open(data: unknown, sender: string): Promise<Packet | Handshake> {
         const bytes = data instanceof ArrayBuffer
             ? new Uint8Array(data)
             : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength) : null;
@@ -100,32 +101,4 @@ export default class RoomKey {
             ['encrypt', 'decrypt'],
         );
     }
-}
-
-/**
- * Lays a packet out as the length of a JSON header, the header and, for a
- * file chunk, the raw bytes of the chunk, which JSON would bloat.
- */
-function encode(packet: Packet): Uint8Array<ArrayBuffer> {
-    const {chunk, ...header} = packet as Packet & {chunk?: ArrayBuffer};
-    const json = encoder.encode(JSON.stringify(header));
-    const body = chunk === undefined ? new Uint8Array(0) : new Uint8Array(chunk);
-
-    const bytes = new Uint8Array(4 + json.byteLength + body.byteLength);
-    new DataView(bytes.buffer).setUint32(0, json.byteLength);
-    bytes.set(json, 4);
-    bytes.set(body, 4 + json.byteLength);
-
-    return bytes;
-}
-
-function decode(bytes: Uint8Array): Packet {
-    const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
-    const packet = JSON.parse(decoder.decode(bytes.subarray(4, 4 + length)));
-
-    if (packet.type === 'file-chunk') {
-        packet.chunk = bytes.slice(4 + length).buffer;
-    }
-
-    return packet;
 }
