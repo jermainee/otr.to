@@ -5,8 +5,14 @@ module.exports = {
     setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
     transform: {
         // tsconfig.json emits ES modules for webpack; jest runs CommonJS.
-        '^.+\\.tsx?$': ['ts-jest', {tsconfig: {module: 'commonjs', moduleResolution: 'node10'}}],
+        // @noble only ships ES modules, so it goes the same way. Before ES2016,
+        // its ** on BigInts would become Math.pow(), which does not take them.
+        '^.+\\.tsx?$|/node_modules/@noble/.+\\.js$': [
+            'ts-jest',
+            {tsconfig: {target: 'es2020', module: 'commonjs', moduleResolution: 'node10', allowJs: true}},
+        ],
     },
+    transformIgnorePatterns: ['/node_modules/(?!@noble/)'],
     collectCoverageFrom: [
         'src/**/*.{ts,tsx}',
         '!src/__mocks__/**',

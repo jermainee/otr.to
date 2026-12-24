@@ -15,6 +15,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@noble/curves": "^2.5.2",
+    "@noble/post-quantum": "^0.8.1",
     "bulma": "^1.0.4",
     "peerjs": "^1.5.5",
     "react": "^19.3.1",

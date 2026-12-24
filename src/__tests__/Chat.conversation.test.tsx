@@ -6,6 +6,7 @@ import FakePeer, {FakeDataConnection} from "../__mocks__/peerjs";
 import {
     deliver,
     deliverRaw,
+    helloFromOldVersion,
     renderChatAsGuest,
     renderChatAsHost,
     renderChatDialling,
@@ -92,6 +93,28 @@ describe('Chat as the host of the link', () => {
         expect(heading('Start a private chat')).toBeInTheDocument();
     });
 
+    it('says so when someone cannot join because their page is from an older version', async () => {
+        const {peer} = renderChatWaiting();
+        const connection = new FakeDataConnection('an-old-page');
+
+        act(() => peer.emit('connection', connection));
+        await helloFromOldVersion(connection);
+
+        expect(heading('Start a private chat')).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Someone opened the link in an outdated page. Ask them to reload it');
+    });
+
+    it('says so in the conversation, too, and goes on with it', async () => {
+        const {peer} = await renderChatAsHost();
+        const connection = new FakeDataConnection('an-old-page');
+
+        act(() => peer.emit('connection', connection));
+        await helloFromOldVersion(connection);
+
+        expect(screen.getByText('Someone opened the link in an outdated page. Ask them to reload it.')).toHaveClass('chat-notice');
+        expect(messageInput()).toBeInTheDocument();
+    });
+
     it('sends what was typed and echoes it as an own message', async () => {
         const {connection} = await renderChatAsHost();
 
@@ -108,7 +131,8 @@ describe('Chat as the host of the link', () => {
         await textsSentOver(connection);
 
         connection.sent.forEach(data => {
-            expect(data).toBeInstanceOf(ArrayBuffer);
+            // Not instanceof: jsdom and Node, whose WebCrypto this is, each have their own ArrayBuffer.
+            expect(Object.prototype.toString.call(data)).toBe('[object ArrayBuffer]');
             expect(new TextDecoder().decode(data)).not.toContain('are you there?');
         });
     });
@@ -139,15 +163,14 @@ describe('Chat as the host of the link', () => {
         expect(screen.getByText('yes, right here').closest('.chat-row')).toHaveClass('is-peer');
     });
 
-    it('ignores what does not open with the key, once someone is in', async () => {
+    it('ends the chat, saying so, when what arrives does not open, since something may be missing', async () => {
         const {connection} = await renderChatAsHost();
 
         await deliverRaw(connection, 'yes, right here');
-        await deliver(connection, {type: 'text', text: 'this one is sealed'});
 
         expect(screen.queryByText('yes, right here')).not.toBeInTheDocument();
-        expect(screen.getByText('this one is sealed')).toBeInTheDocument();
-        expect(connection.closed).toBe(false);
+        expect(screen.getByText('Lost the connection to the other person.')).toBeInTheDocument();
+        expect(connection.closed).toBe(true);
     });
 
     it('opens the file picker from the attach button', async () => {
@@ -312,6 +335,16 @@ describe('Chat as the guest who opened a link', () => {
 
         expect(connection.closed).toBe(true);
         expect(heading('This chat is no longer open')).toBeInTheDocument();
+    });
+
+    it('says what to do when the host’s page is from an older version', async () => {
+        const {peer} = renderChatDialling();
+
+        await helloFromOldVersion(peer.outgoing[0]);
+
+        expect(heading('This chat runs on an older version')).toBeInTheDocument();
+        expect(screen.getByText(/reload otr\.to and send you a new link/)).toBeInTheDocument();
+        expect(screen.getByRole('link', {name: 'Start a new chat'})).toBeInTheDocument();
     });
 
     it('gives up when the host hangs up before saying hello', () => {

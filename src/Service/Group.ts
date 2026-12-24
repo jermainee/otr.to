@@ -1,9 +1,10 @@
 import Peer, {DataConnection} from "peerjs";
 import RoomKey from "./RoomKey";
+import Session, {OutdatedPeerError} from "./Session";
 import Packet from "../Struct/Packet";
 
 /**
- * How long a connection gets to show that it holds the chat's key. Between
+ * How long a connection gets to shake hands and say hello. Between
  * two devices on different networks, finding a route and opening the channel
  * alone can take several seconds, more so over mobile data.
  */
@@ -19,6 +20,12 @@ const HEARTBEAT_INTERVAL = 5000;
  */
 const SILENCE_TIMEOUT = 30000;
 
+/**
+ * Why a connection ends: someone hung up, or it broke, or the peer runs a
+ * version of otr.to from before the handshake.
+ */
+type Ending = 'closed' | 'lost' | 'outdated';
+
 export interface GroupListener {
     /**
      * Someone showed they hold the chat's key and is in the chat now.
@@ -33,6 +40,11 @@ export interface GroupListener {
     onPacket(packet: Packet, from: string): void;
     /** The peer the link points at never let this browser in. */
     onTurnedAway(): void;
+    /**
+     * Someone with the link, perhaps the peer it points at, runs a version of
+     * otr.to from before the handshake, so the two cannot talk.
+     */
+    onOutdated(): void;
     /** What peerjs reports, such as a connection server out of reach. */
     onError(error: {type: string}): void;
 }
@@ -41,14 +53,17 @@ export interface GroupListener {
  * A chat between any number of peers, each connected to each other one, so
  * that it goes on whoever leaves.
  *
- * Someone joins by dialling the peer their link points at. Peers greet every
- * connection with a list of everyone they are connected to, and send that
- * list round again whenever someone joins, which is how a newcomer and the
- * others learn about each other. Of two peers that do, the one with the lower
- * id dials, so that they do not end up connected twice.
+ * Someone joins by dialling the peer their link points at. The two shake
+ * hands, which takes the link's key and leaves them with keys that only they
+ * know (see Session), and everything else that crosses the connection is
+ * sealed with those. A peer only counts as in the chat once something it sent
+ * opens with them.
  *
- * Everything that crosses a connection is sealed with the chat's key, and a
- * peer only counts as in the chat once something it sent opens with that key.
+ * After the handshake, peers greet each other with a list of everyone they are
+ * connected to, and send that list round again whenever someone joins, which
+ * is how a newcomer and the others learn about each other. Of two peers that
+ * do, the one with the lower id dials, so that they do not end up connected
+ * twice.
  *
  * Members beat every few seconds, and a member nobody heard from for a while
  * is let go, since a crashed tab or a dropped network never says goodbye.
@@ -61,6 +76,10 @@ export default class Group {
     private readonly connections = new Set<DataConnection>();
     /** The peers this browser dialled and still waits for. */
     private readonly dialling = new Set<string>();
+    /** The offers this browser made over connections it dialled, until they are answered. */
+    private readonly offers = new Map<DataConnection, ReturnType<typeof Session.dial>>();
+    /** The encryption of every connection that is through with the handshake. */
+    private readonly sessions = new Map<DataConnection, Session>();
     /** Who was in the chat before this browser joined it. */
     private readonly earlier = new Set<string>();
     private readonly timers = new Map<DataConnection, number>();
@@ -68,12 +87,13 @@ export default class Group {
     private readonly lastHeard = new Map<DataConnection, number>();
     private readonly heartbeat: number;
     private lastBeat = Date.now();
-    /** Seals and sends one packet after another, so they leave in order. */
+    /** Seals and sends one packet after another, so they leave in the order they are numbered. */
     private outbox: Promise<void> = Promise.resolve();
     private hasJoined = false;
     private isClosed = false;
 
     /**
+     * @param key   the link's key, which lets others into the chat
      * @param entry the peer the link points at, or null when this browser
      *              made the link and waits for others to dial it
      */
@@ -118,7 +138,17 @@ export default class Group {
         }
 
         this.dialling.add(peerId);
-        this.attach(this.peer.connect(peerId, {reliable: true}));
+        const connection = this.peer.connect(peerId, {reliable: true});
+        this.attach(connection);
+
+        connection.on('open', () => {
+            const offer = Session.dial(this.key, this.id, peerId);
+            this.offers.set(connection, offer);
+
+            return offer
+                .then(({offer}) => connection.send(offer))
+                .catch(error => console.log('error', error));
+        });
     }
 
     private attach(connection: DataConnection): void {
@@ -126,10 +156,6 @@ export default class Group {
 
         this.connections.add(connection);
         this.timers.set(connection, window.setTimeout(() => this.disconnect(connection), HELLO_TIMEOUT));
-
-        connection.on('open', () => {
-            this.send({type: 'members', ids: Array.from(this.members.keys())}, () => [connection]);
-        });
 
         // Opening a packet takes a moment, so queue them to handle them in the
         // order they came. Returns the queue for whoever wants to wait for it;
@@ -147,20 +173,28 @@ export default class Group {
     }
 
     private async receive(connection: DataConnection, data: unknown): Promise<void> {
-        let packet: Packet;
-
-        try {
-            packet = await this.key.open(data, connection.peer);
-        } catch {
-            // Someone without the key, or someone talking another language.
-            if (this.members.get(connection.peer) !== connection) {
-                this.disconnect(connection);
-            }
-
+        if (!this.connections.has(connection)) {
             return;
         }
 
-        if (this.isClosed) {
+        const session = this.sessions.get(connection);
+        let packet: Packet;
+
+        try {
+            if (session === undefined) {
+                return await this.shakeHands(connection, data);
+            }
+
+            packet = await session.open(data);
+        } catch (error) {
+            // Someone without the link, or, from a member, something that was
+            // changed on the way or comes after something that went missing.
+            // Going on would hide that, so let go of them.
+            this.disconnect(connection, error instanceof OutdatedPeerError ? 'outdated' : 'lost');
+            return;
+        }
+
+        if (!this.connections.has(connection)) {
             return;
         }
 
@@ -179,6 +213,26 @@ export default class Group {
         }
     }
 
+    /** Agrees on a session with the peer, from its answer or, if it dialled, its offer, and greets it. */
+    private async shakeHands(connection: DataConnection, data: unknown): Promise<void> {
+        const offer = this.offers.get(connection);
+        let session: Session;
+
+        if (offer !== undefined) {
+            session = await (await offer).complete(data);
+        } else {
+            const reply = await Session.answer(this.key, this.id, connection.peer, data);
+            session = reply.session;
+            connection.send(reply.answer);
+        }
+
+        if (this.connections.has(connection)) {
+            this.offers.delete(connection);
+            this.sessions.set(connection, session);
+            this.send({type: 'members', ids: Array.from(this.members.keys())}, () => [connection]);
+        }
+    }
+
     /** Tells everyone this browser is still here, and lets go of whoever went silent. */
     private beat = () => {
         const now = Date.now();
@@ -193,7 +247,7 @@ export default class Group {
 
         this.members.forEach(connection => {
             if (now - this.lastHeard.get(connection) > SILENCE_TIMEOUT) {
-                this.disconnect(connection, true);
+                this.disconnect(connection, 'lost');
             }
         });
 
@@ -235,12 +289,12 @@ export default class Group {
      * Closes a connection. peerjs only reports that for open ones, and then
      * as a plain close, so take care of it here first.
      */
-    private disconnect(connection: DataConnection, wasLost: boolean = false): void {
-        this.drop(connection, wasLost);
+    private disconnect(connection: DataConnection, ending: Ending = 'closed'): void {
+        this.drop(connection, ending);
         connection.close();
     }
 
-    private drop(connection: DataConnection, wasLost: boolean = false): void {
+    private drop(connection: DataConnection, ending: Ending = 'closed'): void {
         if (!this.connections.delete(connection)) {
             return;
         }
@@ -248,6 +302,8 @@ export default class Group {
         window.clearTimeout(this.timers.get(connection));
         this.timers.delete(connection);
         this.lastHeard.delete(connection);
+        this.offers.delete(connection);
+        this.sessions.delete(connection);
         this.dialling.delete(connection.peer);
 
         if (this.isClosed) {
@@ -256,7 +312,9 @@ export default class Group {
 
         if (this.members.get(connection.peer) === connection) {
             this.members.delete(connection.peer);
-            this.listener.onLeave(connection.peer, wasLost);
+            this.listener.onLeave(connection.peer, ending === 'lost');
+        } else if (ending === 'outdated') {
+            this.listener.onOutdated();
         } else if (!this.hasJoined && connection.peer === this.entry) {
             this.listener.onTurnedAway();
         }
@@ -264,13 +322,15 @@ export default class Group {
 
     private send(packet: Packet, recipients: () => DataConnection[]): Promise<void> {
         this.outbox = this.outbox
-            .then(async () => {
-                const sealed = await this.key.seal(packet, this.id);
+            .then(() => Promise.all(recipients().map(async connection => {
+                const sealed = await this.sessions.get(connection)?.seal(packet);
 
-                recipients()
-                    .filter(connection => this.connections.has(connection))
-                    .forEach(connection => connection.send(sealed));
-            })
+                // They may have left in the meantime.
+                if (this.sessions.has(connection)) {
+                    connection.send(sealed);
+                }
+            })))
+            .then(() => undefined)
             .catch(error => console.log('error', error));
 
         return this.outbox;
