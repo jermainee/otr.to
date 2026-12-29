@@ -41,7 +41,7 @@
     "sass": "^2.3.0",
     "sass-loader": "^17.2.0",
     "ts-jest": "^29.4.15",
-    "ts-loader": "^9.6.2",
+    "ts-loader": "^10.0.0",
     "typescript": "^6.0.3",
     "webpack": "^5.114.3",
     "webpack-cli": "^7.3.3"
